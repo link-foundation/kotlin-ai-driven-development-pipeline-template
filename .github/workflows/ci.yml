@@ -186,7 +186,7 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false
-      - uses: ./.github/actions/download-artifact
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-release-runtime
           path: build/release
@@ -230,11 +230,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - uses: ./.github/actions/download-artifact
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-image-amd64
           path: build/images/kotlin-image-amd64
-      - uses: ./.github/actions/download-artifact
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-image-arm64
           path: build/images/kotlin-image-arm64

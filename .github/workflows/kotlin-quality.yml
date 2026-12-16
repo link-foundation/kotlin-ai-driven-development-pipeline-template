@@ -308,7 +308,7 @@ jobs:
         env:
           MERGE_BASE: ${{ needs.plan.outputs.merge_base }}
         run: python3 "$PROJECT/scripts/ci.py" merge "$MERGE_BASE"
-      - uses: ./.github/actions/download-artifact
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-smoke-runtime
           path: ${{ inputs.project-directory }}/build/runtime
