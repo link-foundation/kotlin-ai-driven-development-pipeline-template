@@ -184,17 +184,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Recovery can build a tag that predates the download action.
+          sparse-checkout: .github/actions/download-artifact
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           ref: ${{ needs.release.outputs.tag }}
+          path: tagged
           persist-credentials: false
       - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-release-runtime
           path: build/release
-      - run: unzip -q build/release/jvm-runtime.zip -d build/runtime
+      - run: unzip -q build/release/jvm-runtime.zip -d tagged/build/runtime
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: tagged
           platforms: linux/${{ matrix.arch }}
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           tags: kotlin-pipeline:release-${{ matrix.arch }}

@@ -200,8 +200,6 @@ def verify_metadata_commit(parent, commit, expected):
             raise RuntimeError(f"Refusing to push unexpected {status} {name}")
     if not validated_tree_matches(parent, commit):
         raise RuntimeError("The release commit modifies files beyond release metadata")
-
-
     verify_version(commit, expected)
 
 
