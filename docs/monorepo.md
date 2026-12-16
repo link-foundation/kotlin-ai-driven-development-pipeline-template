@@ -19,7 +19,9 @@ Unrelated changes leave the terminal Kotlin status green and skip Gradle.
 Changing the Kotlin project, a shared input or a workflow runs the relevant jobs.
 Set `versioning: true` if this project uses the template's root-level
 `version=MAJOR.MINOR.PATCH` and its own `.changeset/` directory. Set
-`build-docker: true` only when the project has a compatible `stageRuntime`
+`build-docker: true` with the repository-root
+[download action](../.github/actions/download-artifact/action.yml) installed at
+`.github/actions/download-artifact/action.yml` and only when the project has a compatible `stageRuntime`
 task and Dockerfile. The reusable workflow uses read permissions. Keep
 publishing in the parent repository's release workflow and share its writer
 concurrency group across all languages.

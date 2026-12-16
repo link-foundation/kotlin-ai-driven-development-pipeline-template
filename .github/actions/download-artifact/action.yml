@@ -1,0 +1,35 @@
+name: Download verified artifact
+description: Retry same-run selection and download once after backend propagation.
+inputs:
+  name:
+    description: Exact artifact name
+    required: true
+  path:
+    description: Destination directory
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/${{ inputs.name }}-first
+        digest-mismatch: error
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 2
+    - if: steps.first.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/${{ inputs.name }}-second
+        digest-mismatch: error
+    - shell: bash
+      env:
+        SOURCE: ${{ runner.temp }}/${{ inputs.name }}-${{ steps.first.outcome == 'success' && 'first' || 'second' }}
+        DESTINATION: ${{ inputs.path }}
+      run: |
+        mkdir -p "$DESTINATION"
+        cp -a "$SOURCE/." "$DESTINATION/"
