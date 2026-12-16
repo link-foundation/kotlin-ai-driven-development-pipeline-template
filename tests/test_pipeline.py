@@ -1,5 +1,6 @@
 """Git-backed checks for the path and release metadata policies."""
 
+import json
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -84,6 +85,24 @@ class GitPolicyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Only the release workflow"):
             ci.check_metadata(PurePosixPath("."), self.base, True, True)
 
+    def test_release_updates_only_workspace_versions(self):
+        lock = release.JS_LOCK
+        lock.parent.mkdir()
+        packages = {"": {"workspaces": ["packages/app"]}, "packages/app": {},
+                    "node_modules/example": {"version": "0.1.0"}}
+        lock.write_text(release.versioned_lock(json.dumps({"packages": packages}), "0.1.0"))
+        self.commit("workspace")
+        parent = release.git_text("rev-parse", "HEAD")
+        release.update_metadata("0.1.1", "Patch", [])
+        self.commit("release")
+        release.verify_metadata_commit(parent, "HEAD", "0.1.1")
+        updated = json.loads(lock.read_text())
+        self.assertEqual(updated["packages"]["packages/app"]["version"], "0.1.1")
+        self.assertEqual(updated["packages"]["node_modules/example"]["version"], "0.1.0")
+        lock.write_text(lock.read_text().replace("0.1.0", "0.1.2"))
+        self.commit("dependency edit")
+        self.assertFalse(release.validated_tree_matches(parent, "HEAD"))
+
     def test_release_uses_highest_bump_and_commits_metadata_only(self):
         Path(".changeset/new-feature.md").write_text("---\nbump: minor\n---\n\nNew feature.\n")
         Path(".changeset/small-fix.md").write_text("---\nbump: patch\n---\n\nSmall fix.\n")
@@ -95,13 +114,38 @@ class GitPolicyTest(unittest.TestCase):
         release.update_metadata(value, notes, fragments)
         self.commit("version")
         head = release.git_text("rev-parse", "HEAD")
-        release.verify_metadata_commit(parent, head)
+        release.verify_metadata_commit(parent, head, value)
+        with self.assertRaisesRegex(RuntimeError, "Stale"):
+            release.verify_metadata_commit(parent, head, "0.1.0")
+        with self.assertRaisesRegex(RuntimeError, "parent"):
+            release.verify_metadata_commit(self.base, head, value)
+        with tempfile.TemporaryDirectory() as remote:
+            ci.git("init", "--bare", remote)
+            ci.git("remote", "add", "origin", remote)
+            ci.git("push", "origin", f"{parent}:refs/tags/v0.2.0")
+            with self.assertRaisesRegex(RuntimeError, "Remote tag"):
+                release.complete("v0.2.0", head, None)
         self.assertEqual(release.pending(), [])
         self.assertIn("Small fix.", Path("CHANGELOG.md").read_text())
         Path("gradle.properties").write_text("group=changed\nversion=0.2.0\n")
         self.commit("unapproved metadata")
         with self.assertRaisesRegex(RuntimeError, "beyond release metadata"):
-            release.verify_metadata_commit(head, release.git_text("rev-parse", "HEAD"))
+            release.verify_metadata_commit(head, release.git_text("rev-parse", "HEAD"), value)
+
+    @patch.object(release, "verify_version")
+    @patch.object(release, "verify_tag")
+    def test_dispatch_requires_success_on_generated_sha(self, tag_check, version_check):
+        for sha, result in [(self.base, "success"), ("wrong", "success"), (self.base, "failure")]:
+            run = dict(head_sha=sha, status="completed", conclusion=result)
+            responses = ['{"workflow_run_id":42}', json.dumps(run)]
+            with patch.object(subprocess, "check_output", side_effect=responses) as api:
+                if sha == self.base and result == "success":
+                    release.validate_release("v0.1.0", self.base)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Validation run"):
+                        release.validate_release("v0.1.0", self.base)
+                self.assertIn("inputs[operation]=check", api.call_args_list[0].args[0])
+                self.assertIn("ref=v0.1.0", api.call_args_list[0].args[0])
 
     def test_metadata_push_and_tag_are_atomic_in_a_real_git_repository(self):
         with tempfile.TemporaryDirectory() as remote:

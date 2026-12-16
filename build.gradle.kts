@@ -48,7 +48,7 @@ extensions.configure<NpmExtension> {
     // Kotlin's test runner still requests older versions of these transitive tools.
     override("diff", "8.0.3")
     override("glob", "14.0.6")
-    override("minimatch", "11.0.9")
+    override("minimatch", "11.0.10")
     override("serialize-javascript", "7.1.4")
 }
 

@@ -64,3 +64,13 @@ separate anonymous verification job to inspect the resulting platform list.
 For other release tooling, share the `main-writer-OWNER/REPO-main` concurrency
 group. A failed optional GHCR mirror leaves the core release available and can
 be recovered on another dispatch.
+
+## Generated commit validation
+
+The release job needs Actions write permission to dispatch **Kotlin pipeline**
+with `operation=check` on the version tag. A push using the built-in token
+does not start another push workflow. The tag run has read-only permissions
+and cannot enter the main-only release path. The writer waits for the returned
+run ID to succeed on the generated SHA and checks the remote tag again before
+publication. Protect version tags against updates and deletion. The release
+asset `SHA256SUMS` records the parent and generated commit in comment lines.

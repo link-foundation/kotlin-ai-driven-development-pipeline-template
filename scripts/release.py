@@ -16,6 +16,7 @@ from ci import VERSION, git, outputs, read_changeset, version
 import registries
 
 PROPERTIES = Path("gradle.properties")
+JS_LOCK = Path("kotlin-js-store/package-lock.json")
 CHANGELOG = Path("CHANGELOG.md")
 FRAGMENTS = Path(".changeset")
 BUNDLE = "maven-bundle.zip"
@@ -37,7 +38,26 @@ def next_release(current, fragments):
     return ".".join(map(str, result)), "\n\n".join(note for _, note in notes)
 
 
+def versioned_lock(contents, value):
+    lock = json.loads(contents)
+    packages = lock["packages"]
+    lock["version"] = value
+    packages[""]["version"] = value
+    for workspace in packages[""]["workspaces"]:
+        if not workspace.startswith("packages/"):
+            raise ValueError(f"Unexpected Kotlin workspace {workspace}")
+        packages[workspace]["version"] = value
+    return json.dumps(lock, ensure_ascii=False, indent=2) + "\n"
+
+
+def committed_lock(commit):
+    result = git("show", f"{commit}:{JS_LOCK}", check=False)
+    return result.stdout.decode() if result.returncode == 0 else None
+
+
 def update_metadata(new_version, notes, fragments):
+    if JS_LOCK.is_file():
+        JS_LOCK.write_text(versioned_lock(JS_LOCK.read_text(encoding="utf-8"), new_version), encoding="utf-8")
     original = PROPERTIES.read_text(encoding="utf-8")
     PROPERTIES.write_text(VERSION.sub(f"version={new_version}", original), encoding="utf-8")
     title, _, history = CHANGELOG.read_text(encoding="utf-8").partition("\n")
@@ -158,6 +178,8 @@ def build_assets(target, release_version, folder):
         finally:
             git("worktree", "remove", "--force", str(source))
     with (folder / CHECKSUMS).open("w", encoding="utf-8") as output:
+        print(f"# parent={git_text('rev-parse', target + '^')}", file=output)
+        print(f"# commit={target}", file=output)
         for name in (BUNDLE, RUNTIME):
             with (folder / name).open("rb") as file:
                 print(f"{hashlib.file_digest(file, 'sha256').hexdigest()}  {name}", file=output)
@@ -179,7 +201,12 @@ def push(branch, tag):
 
 
 def validated_tree_matches(old, new):
-    ignored = (":(exclude)gradle.properties", ":(exclude)CHANGELOG.md", ":(exclude).changeset")
+    old_lock, new_lock = committed_lock(old), committed_lock(new)
+    if old_lock != new_lock:
+        value = ".".join(map(str, version(git_text("show", f"{new}:{PROPERTIES}"))))
+        if not old_lock or versioned_lock(old_lock, value) != new_lock:
+            return False
+    ignored = (f":(exclude){JS_LOCK}", ":(exclude)gradle.properties", ":(exclude)CHANGELOG.md", ":(exclude).changeset")
     if git("diff", "--quiet", old, new, "--", ".", *ignored, check=False).returncode != 0:
         return False
     return (
@@ -188,14 +215,58 @@ def validated_tree_matches(old, new):
     )
 
 
-def verify_metadata_commit(parent, commit):
+def verify_metadata_commit(parent, commit, expected):
+    if git_text("show", "-s", "--format=%P", commit) != parent:
+        raise RuntimeError("Unexpected release parent")
     actual = git("diff", "--name-status", "-z", "--no-renames", parent, commit).stdout.decode().split("\0")
     for status, name in zip(actual[0::2], actual[1::2]):
-        if not (name in {str(PROPERTIES), str(CHANGELOG)} and status == "M"
+        if not (name in {str(PROPERTIES), str(CHANGELOG), str(JS_LOCK)} and status == "M"
                 or Path(name).parent == FRAGMENTS and status == "D" and name != ".changeset/README.md"):
             raise RuntimeError(f"Refusing to push unexpected {status} {name}")
     if not validated_tree_matches(parent, commit):
         raise RuntimeError("The release commit modifies files beyond release metadata")
+    verify_version(commit, expected)
+
+
+def verify_version(commit, expected):
+    lock = committed_lock(commit)
+    if lock is not None and versioned_lock(lock, expected) != lock:
+        raise RuntimeError(f"Stale Kotlin/JS workspace version for {expected}")
+    actual = version(git_text("show", f"{commit}:{PROPERTIES}"))
+    headings = re.findall(r"^## (.+)$", git_text("show", f"{commit}:{CHANGELOG}"), re.M)
+    if ".".join(map(str, actual)) != expected or headings[:1] != [expected]:
+        raise RuntimeError(f"Stale release metadata for {expected}")
+
+
+def verify_tag(tag, target):
+    ref = f"refs/tags/{tag}"
+    if git_text("ls-remote", "--refs", "origin", ref).split() != [target, ref]:
+        raise RuntimeError(f"Remote tag {tag} does not match {target}")
+
+
+def validate_release(tag, target):
+    verify_version(target, tag[1:])
+    verify_tag(tag, target)
+    # Dispatch check mode on the tag. Only main can enter the release jobs.
+    api = "repos/{owner}/{repo}/actions"
+    response = subprocess.check_output([
+        "gh", "api", f"{api}/workflows/ci.yml/dispatches", "-f", f"ref={tag}",
+        "-f", "inputs[operation]=check", "-F", "return_run_details=true",
+    ])
+    run_id = int(json.loads(response)["workflow_run_id"])
+
+    def passed():
+        run = json.loads(subprocess.check_output(["gh", "api", f"{api}/runs/{run_id}"]))
+        if run["head_sha"] != target:
+            raise RuntimeError(f"Validation run {run_id} checked another commit")
+        if run["status"] != "completed":
+            return False
+        if run["conclusion"] != "success":
+            raise RuntimeError(f"Validation run {run_id} ended with {run['conclusion']}")
+        return True
+
+    registries.wait_for(passed, f"Kotlin pipeline {run_id} on {target}", seconds=2400)
+    verify_tag(tag, target)
 
 
 def release_notes(target, release_version):
@@ -269,6 +340,7 @@ def ensure_central(tag, folder):
 
 
 def complete(tag, target, runtime):
+    validate_release(tag, target)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch)
         ensure_github_release(tag, target, folder)
@@ -313,12 +385,14 @@ def run_release(branch, runtime):
         release_version, notes = next_release(current, fragments)
         tag = f"v{release_version}"
         update_metadata(release_version, notes, fragments)
+        if JS_LOCK.is_file():
+            git("add", str(JS_LOCK))
         git("add", "-A", "--", str(PROPERTIES), str(CHANGELOG), str(FRAGMENTS))
         git("-c", "user.name=github-actions[bot]", "-c",
             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
             "commit", "-m", f"chore(release): {tag}")
         commit = git_text("rev-parse", "HEAD")
-        verify_metadata_commit(tip, commit)
+        verify_metadata_commit(tip, commit, release_version)
         if push(branch, tag):
             complete(tag, commit, runtime)
             outputs(tag=tag)

@@ -262,6 +262,13 @@ jobs:
           mkdir -p build/pipeline
           ./gradlew --no-daemon --console=plain "${tasks[@]}" 2>&1 | tee build/pipeline/gradle.log
           git diff --exit-code -- ':(glob)**/gradle.lockfile' ':(glob)**/kotlin-js-store/*'
+      - name: Show Kotlin/JS lock drift on failure
+        if: failure()
+        working-directory: ${{ inputs.project-directory }}
+        run: |
+          if [[ -f build/js/package-lock.json && -f kotlin-js-store/package-lock.json ]]; then
+            diff -u kotlin-js-store/package-lock.json build/js/package-lock.json || true
+          fi
       - name: Upload test and compiler reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -308,7 +315,7 @@ jobs:
         env:
           MERGE_BASE: ${{ needs.plan.outputs.merge_base }}
         run: python3 "$PROJECT/scripts/ci.py" merge "$MERGE_BASE"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-smoke-runtime
           path: ${{ inputs.project-directory }}/build/runtime

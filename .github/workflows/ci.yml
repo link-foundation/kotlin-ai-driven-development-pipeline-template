@@ -93,12 +93,13 @@ jobs:
       !cancelled() && needs.release-preflight.result == 'success' && needs.quality.result == 'success' &&
       (needs.release-preflight.outputs.needed == 'true' || vars.PUBLISH_GHCR == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 90
     concurrency:
       group: main-writer-${{ github.repository }}-main
       cancel-in-progress: false
     permissions:
       contents: write
+      actions: write
     outputs:
       tag: ${{ steps.release.outputs.tag }}
     steps:
@@ -183,17 +184,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release.outputs.tag }}
+          # Recovery can build a tag that predates the download action.
+          sparse-checkout: .github/actions/download-artifact
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          path: tagged
+          persist-credentials: false
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
           name: kotlin-release-runtime
           path: build/release
-      - run: unzip -q build/release/jvm-runtime.zip -d build/runtime
+      - run: unzip -q build/release/jvm-runtime.zip -d tagged/build/runtime
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: tagged
           platforms: linux/${{ matrix.arch }}
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           tags: kotlin-pipeline:release-${{ matrix.arch }}
@@ -229,10 +236,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
         with:
-          pattern: kotlin-image-*
-          path: build/images
+          name: kotlin-image-amd64
+          path: build/images/kotlin-image-amd64
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository] -- use the checked-out merge
+        with:
+          name: kotlin-image-arm64
+          path: build/images/kotlin-image-arm64
+      - run: test -s build/images/kotlin-image-amd64/image.tar && test -s build/images/kotlin-image-arm64/image.tar
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
