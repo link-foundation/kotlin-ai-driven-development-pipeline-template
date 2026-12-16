@@ -158,6 +158,8 @@ def build_assets(target, release_version, folder):
         finally:
             git("worktree", "remove", "--force", str(source))
     with (folder / CHECKSUMS).open("w", encoding="utf-8") as output:
+        print(f"# parent={git_text('rev-parse', target + '^')}", file=output)
+        print(f"# commit={target}", file=output)
         for name in (BUNDLE, RUNTIME):
             with (folder / name).open("rb") as file:
                 print(f"{hashlib.file_digest(file, 'sha256').hexdigest()}  {name}", file=output)
@@ -188,7 +190,9 @@ def validated_tree_matches(old, new):
     )
 
 
-def verify_metadata_commit(parent, commit):
+def verify_metadata_commit(parent, commit, expected):
+    if git_text("show", "-s", "--format=%P", commit) != parent:
+        raise RuntimeError("Unexpected release parent")
     actual = git("diff", "--name-status", "-z", "--no-renames", parent, commit).stdout.decode().split("\0")
     for status, name in zip(actual[0::2], actual[1::2]):
         if not (name in {str(PROPERTIES), str(CHANGELOG)} and status == "M"
@@ -196,6 +200,47 @@ def verify_metadata_commit(parent, commit):
             raise RuntimeError(f"Refusing to push unexpected {status} {name}")
     if not validated_tree_matches(parent, commit):
         raise RuntimeError("The release commit modifies files beyond release metadata")
+
+
+    verify_version(commit, expected)
+
+
+def verify_version(commit, expected):
+    actual = version(git_text("show", f"{commit}:{PROPERTIES}"))
+    headings = re.findall(r"^## (.+)$", git_text("show", f"{commit}:{CHANGELOG}"), re.M)
+    if ".".join(map(str, actual)) != expected or headings[:1] != [expected]:
+        raise RuntimeError(f"Stale release metadata for {expected}")
+
+
+def verify_tag(tag, target):
+    ref = f"refs/tags/{tag}"
+    if git_text("ls-remote", "--refs", "origin", ref).split() != [target, ref]:
+        raise RuntimeError(f"Remote tag {tag} does not match {target}")
+
+
+def validate_release(tag, target):
+    verify_version(target, tag[1:])
+    verify_tag(tag, target)
+    # Dispatch check mode on the tag. Only main can enter the release jobs.
+    api = "repos/{owner}/{repo}/actions"
+    response = subprocess.check_output([
+        "gh", "api", f"{api}/workflows/ci.yml/dispatches", "-f", f"ref={tag}",
+        "-f", "inputs[operation]=check", "-F", "return_run_details=true",
+    ])
+    run_id = int(json.loads(response)["workflow_run_id"])
+
+    def passed():
+        run = json.loads(subprocess.check_output(["gh", "api", f"{api}/runs/{run_id}"]))
+        if run["head_sha"] != target:
+            raise RuntimeError(f"Validation run {run_id} checked another commit")
+        if run["status"] != "completed":
+            return False
+        if run["conclusion"] != "success":
+            raise RuntimeError(f"Validation run {run_id} ended with {run['conclusion']}")
+        return True
+
+    registries.wait_for(passed, f"Kotlin pipeline {run_id} on {target}", seconds=2400)
+    verify_tag(tag, target)
 
 
 def release_notes(target, release_version):
@@ -269,6 +314,7 @@ def ensure_central(tag, folder):
 
 
 def complete(tag, target, runtime):
+    validate_release(tag, target)
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch)
         ensure_github_release(tag, target, folder)
@@ -318,7 +364,7 @@ def run_release(branch, runtime):
             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
             "commit", "-m", f"chore(release): {tag}")
         commit = git_text("rev-parse", "HEAD")
-        verify_metadata_commit(tip, commit)
+        verify_metadata_commit(tip, commit, release_version)
         if push(branch, tag):
             complete(tag, commit, runtime)
             outputs(tag=tag)
