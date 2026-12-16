@@ -85,6 +85,24 @@ class GitPolicyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Only the release workflow"):
             ci.check_metadata(PurePosixPath("."), self.base, True, True)
 
+    def test_release_updates_only_workspace_versions(self):
+        lock = release.JS_LOCK
+        lock.parent.mkdir()
+        packages = {"": {"workspaces": ["packages/app"]}, "packages/app": {},
+                    "node_modules/example": {"version": "0.1.0"}}
+        lock.write_text(release.versioned_lock(json.dumps({"packages": packages}), "0.1.0"))
+        self.commit("workspace")
+        parent = release.git_text("rev-parse", "HEAD")
+        release.update_metadata("0.1.1", "Patch", [])
+        self.commit("release")
+        release.verify_metadata_commit(parent, "HEAD", "0.1.1")
+        updated = json.loads(lock.read_text())
+        self.assertEqual(updated["packages"]["packages/app"]["version"], "0.1.1")
+        self.assertEqual(updated["packages"]["node_modules/example"]["version"], "0.1.0")
+        lock.write_text(lock.read_text().replace("0.1.0", "0.1.2"))
+        self.commit("dependency edit")
+        self.assertFalse(release.validated_tree_matches(parent, "HEAD"))
+
     def test_release_uses_highest_bump_and_commits_metadata_only(self):
         Path(".changeset/new-feature.md").write_text("---\nbump: minor\n---\n\nNew feature.\n")
         Path(".changeset/small-fix.md").write_text("---\nbump: patch\n---\n\nSmall fix.\n")

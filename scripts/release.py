@@ -16,6 +16,7 @@ from ci import VERSION, git, outputs, read_changeset, version
 import registries
 
 PROPERTIES = Path("gradle.properties")
+JS_LOCK = Path("kotlin-js-store/package-lock.json")
 CHANGELOG = Path("CHANGELOG.md")
 FRAGMENTS = Path(".changeset")
 BUNDLE = "maven-bundle.zip"
@@ -37,7 +38,26 @@ def next_release(current, fragments):
     return ".".join(map(str, result)), "\n\n".join(note for _, note in notes)
 
 
+def versioned_lock(contents, value):
+    lock = json.loads(contents)
+    packages = lock["packages"]
+    lock["version"] = value
+    packages[""]["version"] = value
+    for workspace in packages[""]["workspaces"]:
+        if not workspace.startswith("packages/"):
+            raise ValueError(f"Unexpected Kotlin workspace {workspace}")
+        packages[workspace]["version"] = value
+    return json.dumps(lock, ensure_ascii=False, indent=2) + "\n"
+
+
+def committed_lock(commit):
+    result = git("show", f"{commit}:{JS_LOCK}", check=False)
+    return result.stdout.decode() if result.returncode == 0 else None
+
+
 def update_metadata(new_version, notes, fragments):
+    if JS_LOCK.is_file():
+        JS_LOCK.write_text(versioned_lock(JS_LOCK.read_text(encoding="utf-8"), new_version), encoding="utf-8")
     original = PROPERTIES.read_text(encoding="utf-8")
     PROPERTIES.write_text(VERSION.sub(f"version={new_version}", original), encoding="utf-8")
     title, _, history = CHANGELOG.read_text(encoding="utf-8").partition("\n")
@@ -181,7 +201,12 @@ def push(branch, tag):
 
 
 def validated_tree_matches(old, new):
-    ignored = (":(exclude)gradle.properties", ":(exclude)CHANGELOG.md", ":(exclude).changeset")
+    old_lock, new_lock = committed_lock(old), committed_lock(new)
+    if old_lock != new_lock:
+        value = ".".join(map(str, version(git_text("show", f"{new}:{PROPERTIES}"))))
+        if not old_lock or versioned_lock(old_lock, value) != new_lock:
+            return False
+    ignored = (f":(exclude){JS_LOCK}", ":(exclude)gradle.properties", ":(exclude)CHANGELOG.md", ":(exclude).changeset")
     if git("diff", "--quiet", old, new, "--", ".", *ignored, check=False).returncode != 0:
         return False
     return (
@@ -195,7 +220,7 @@ def verify_metadata_commit(parent, commit, expected):
         raise RuntimeError("Unexpected release parent")
     actual = git("diff", "--name-status", "-z", "--no-renames", parent, commit).stdout.decode().split("\0")
     for status, name in zip(actual[0::2], actual[1::2]):
-        if not (name in {str(PROPERTIES), str(CHANGELOG)} and status == "M"
+        if not (name in {str(PROPERTIES), str(CHANGELOG), str(JS_LOCK)} and status == "M"
                 or Path(name).parent == FRAGMENTS and status == "D" and name != ".changeset/README.md"):
             raise RuntimeError(f"Refusing to push unexpected {status} {name}")
     if not validated_tree_matches(parent, commit):
@@ -204,6 +229,9 @@ def verify_metadata_commit(parent, commit, expected):
 
 
 def verify_version(commit, expected):
+    lock = committed_lock(commit)
+    if lock is not None and versioned_lock(lock, expected) != lock:
+        raise RuntimeError(f"Stale Kotlin/JS workspace version for {expected}")
     actual = version(git_text("show", f"{commit}:{PROPERTIES}"))
     headings = re.findall(r"^## (.+)$", git_text("show", f"{commit}:{CHANGELOG}"), re.M)
     if ".".join(map(str, actual)) != expected or headings[:1] != [expected]:
@@ -357,6 +385,8 @@ def run_release(branch, runtime):
         release_version, notes = next_release(current, fragments)
         tag = f"v{release_version}"
         update_metadata(release_version, notes, fragments)
+        if JS_LOCK.is_file():
+            git("add", str(JS_LOCK))
         git("add", "-A", "--", str(PROPERTIES), str(CHANGELOG), str(FRAGMENTS))
         git("-c", "user.name=github-actions[bot]", "-c",
             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
