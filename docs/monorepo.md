@@ -31,3 +31,27 @@ from separate source directories. The coordinating `./kotlin` build should
 preserve their public coordinates and tests, including the shared parser,
 renderer, design token and case-study fixtures. Keep the existing Android and
 iOS runners while moving their entry points.
+
+For aggregate tasks such as `allTests`, set `test-report-directories` to one
+project-relative path per line, for example `build/test-results/jvmTest` and
+`build/test-results/jsNodeTest`. For individual tasks the workflow infers
+these paths, including module prefixes. It removes previous TEST XML before
+running Gradle, requires a non-skipped test and no failures or errors per
+directory, and uploads diagnostics even on failure. Keep publishing out of
+`fast-tasks` and `test-tasks`. Only pre-task plugin lookup failures get one
+second attempt against repo1. The Kotlin multiplatform plugin resolves
+directly to the implementation at the requested version on both attempts.
+
+Grant the quality caller `actions: read` to verify previous runs. On PR
+synchronization, only additions under repository-root `dev/log/` can reuse a
+successful build of the previous head on the same PR, base and workflow.
+The base must already be included and the tested merge must match the new
+head. Metadata checks, commit scanning and documentation checks retain the
+full comparison. Missing history or API errors select normal checks.
+
+To enable automatic runner recovery in a different repository, install
+the recovery workflow and script on the default branch at their original
+paths and adapt both workflow names and the script's path allowlist.
+The listener never executes the candidate commit. It can request up to two
+reruns of failed jobs for confirmed hosted capacity failures. A failed gate
+remains failed until the required checks actually pass.

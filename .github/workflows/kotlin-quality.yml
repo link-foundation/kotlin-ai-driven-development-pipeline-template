@@ -22,6 +22,10 @@ on:
         description: Gradle test tasks, separated by spaces.
         type: string
         default: jvmTest jsNodeTest
+      test-report-directories:
+        description: Newline-separated [module/]build/test-results/target paths for aggregate tasks.
+        type: string
+        default: ''
       versioning:
         description: Check the template's Gradle version and changeset policy.
         type: boolean
@@ -43,10 +47,16 @@ defaults:
     shell: bash
 
 env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
   PROJECT: ${{ inputs.project-directory }}
 
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     concurrency:
@@ -67,6 +77,7 @@ jobs:
         id: paths
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
           ADDITIONAL_PATHS: ${{ inputs.additional-paths }}
@@ -214,15 +225,16 @@ jobs:
         working-directory: ${{ inputs.project-directory }}
         env:
           TASKS: ${{ inputs.fast-tasks }}
-        run: |
-          read -r -a tasks <<< "$TASKS"
-          ./gradlew --no-daemon --console=plain "${tasks[@]}"
+        run: python3 scripts/quality.py fast
 
   test:
     needs: [plan, fast, dependency-audit, workflow-lint, docs]
     if: >-
-      !cancelled() && needs.fast.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !cancelled() && needs.plan.result == 'success' && needs.fast.result == 'success' &&
+      needs.docs.result == (needs.plan.outputs.docs == 'true' && 'success' || 'skipped') &&
+      needs.workflow-lint.result == (needs.plan.outputs.workflow == 'true' && 'success' || 'skipped') &&
+      needs.dependency-audit.result == ((needs.plan.outputs.kotlin == 'true' ||
+      needs.plan.outputs.workflow == 'true' || inputs.force-checks) && 'success' || 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
@@ -250,17 +262,37 @@ jobs:
           cache-provider: basic
           cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Run every enabled target test
+        id: targets
         working-directory: ${{ inputs.project-directory }}
         env:
           TASKS: ${{ inputs.test-tasks }}
+          REPORTS: ${{ inputs.test-report-directories }}
+        run: python3 scripts/quality.py test
+      - name: Check template Node reporter
+        if: >-
+          inputs.versioning && hashFiles(format('{0}/tests/reporter.cjs', inputs.project-directory)) != '' &&
+          hashFiles(format('{0}/build/js/packages/kotlin-pipeline-example-test/package.json', inputs.project-directory)) != ''
+        working-directory: ${{ inputs.project-directory }}/build/js
+        run: |
+          node ../../tests/reporter.cjs 2>&1 | tee ../pipeline/reporter.log
+          grep -F "##teamcity[testStarted" ../pipeline/reporter.log
+          grep -F "##teamcity[testFinished" ../pipeline/reporter.log
+          if grep -F "alsoWithHtml" ../pipeline/reporter.log; then exit 1; fi
+      - name: Stage tested artifacts once
+        working-directory: ${{ inputs.project-directory }}
+        env:
           VERSIONING: ${{ inputs.versioning }}
+          ALTERNATE_CENTRAL: ${{ steps.targets.outputs.alternate_central }}
           CONTAINER: ${{ inputs.build-docker }}
         run: |
-          read -r -a tasks <<< "$TASKS"
+          tasks=()
           if [[ $VERSIONING == true ]]; then tasks+=(publishAllPublicationsToBundleRepository); fi
           if [[ $CONTAINER == true ]]; then tasks+=(stageRuntime); fi
-          mkdir -p build/pipeline
-          ./gradlew --no-daemon --console=plain "${tasks[@]}" 2>&1 | tee build/pipeline/gradle.log
+          if (( ${#tasks[@]} )); then
+            init=(--init-script scripts/plugins.init.gradle)
+            if [[ $ALTERNATE_CENTRAL == true ]]; then init+=(--init-script scripts/central.init.gradle); fi
+            ./gradlew --no-daemon --console=plain "${init[@]}" "${tasks[@]}" 2>&1 | tee -a build/pipeline/gradle.log
+          fi
           git diff --exit-code -- ':(glob)**/gradle.lockfile' ':(glob)**/kotlin-js-store/*'
       - name: Show Kotlin/JS lock drift on failure
         if: failure()

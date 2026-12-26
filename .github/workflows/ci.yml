@@ -22,6 +22,11 @@ defaults:
   run:
     shell: bash
 
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
 jobs:
   release-preflight:
     if: >-
@@ -56,6 +61,7 @@ jobs:
       !cancelled() && (needs.release-preflight.result == 'success' || needs.release-preflight.result == 'skipped')
     permissions:
       contents: read
+      actions: read
     # Use the same-commit call syntax supported by actionlint 1.7.12.
     uses: ./.github/workflows/kotlin-quality.yml # zizmor: ignore[self-repository]
     with:
