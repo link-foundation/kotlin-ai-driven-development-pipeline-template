@@ -1,8 +1,10 @@
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +27,21 @@ class RecoveryTest(unittest.TestCase):
             init = subprocess.run(["git", "init"], cwd=cwd, env=env, capture_output=True, check=True)
             self.assertNotIn(b"hint:", init.stderr)
             self.assertEqual(subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=cwd), b"refs/heads/main\n")
+
+    def test_required_verdict(self):
+        workflow = ROOT / ".github/workflows/kotlin-quality.yml"
+        if not workflow.exists():
+            self.skipTest("Template workflow lives outside this project")
+        verdict = workflow.read_text().split("- name: Check required results", 1)[1]
+        script = textwrap.dedent(verdict.split("run: |", 1)[1])
+        needs = {job: dict(result="success") for job in
+                 ("plan", "docs", "workflow-lint", "dependency-audit", "fast", "test", "docker")}
+        needs["plan"]["outputs"] = dict(docs="true", kotlin="true", workflow="true")
+        for result in ("abandoned", "cancelled", "skipped", "success"):
+            needs["fast"]["result"] = result
+            env = dict(os.environ, NEEDS_JSON=json.dumps(needs), BUILD_DOCKER="true", FORCE_CHECKS="false")
+            check = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
+            self.assertEqual(check.returncode, 0 if result == "success" else 1, check.stderr)
 
     @patch.dict(os.environ, GITHUB_REPOSITORY="a/b")
     @patch("recover.api")
