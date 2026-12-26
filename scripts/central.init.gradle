@@ -1,0 +1,8 @@
+// Only change the default plugin repository on the second lookup.
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.withType(MavenArtifactRepository).all { repo ->
+        if (repo.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+            repo.url = 'https://repo1.maven.org/maven2/'
+        }
+    }
+}

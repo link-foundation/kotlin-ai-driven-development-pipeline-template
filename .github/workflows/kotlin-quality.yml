@@ -22,6 +22,10 @@ on:
         description: Gradle test tasks, separated by spaces.
         type: string
         default: jvmTest jsNodeTest
+      test-report-directories:
+        description: Newline-separated [module/]build/test-results/target paths for aggregate tasks.
+        type: string
+        default: ''
       versioning:
         description: Check the template's Gradle version and changeset policy.
         type: boolean
@@ -221,9 +225,7 @@ jobs:
         working-directory: ${{ inputs.project-directory }}
         env:
           TASKS: ${{ inputs.fast-tasks }}
-        run: |
-          read -r -a tasks <<< "$TASKS"
-          ./gradlew --no-daemon --console=plain "${tasks[@]}"
+        run: python3 scripts/quality.py fast
 
   test:
     needs: [plan, fast, dependency-audit, workflow-lint, docs]
@@ -263,14 +265,30 @@ jobs:
         working-directory: ${{ inputs.project-directory }}
         env:
           TASKS: ${{ inputs.test-tasks }}
+          REPORTS: ${{ inputs.test-report-directories }}
+        run: python3 scripts/quality.py test
+      - name: Check template Node reporter
+        if: >-
+          inputs.versioning && hashFiles(format('{0}/tests/reporter.cjs', inputs.project-directory)) != '' &&
+          hashFiles(format('{0}/build/js/packages/kotlin-pipeline-example-test/package.json', inputs.project-directory)) != ''
+        working-directory: ${{ inputs.project-directory }}/build/js
+        run: |
+          node ../../tests/reporter.cjs 2>&1 | tee ../pipeline/reporter.log
+          grep -F "##teamcity[testStarted" ../pipeline/reporter.log
+          grep -F "##teamcity[testFinished" ../pipeline/reporter.log
+          if grep -F "alsoWithHtml" ../pipeline/reporter.log; then exit 1; fi
+      - name: Stage tested artifacts once
+        working-directory: ${{ inputs.project-directory }}
+        env:
           VERSIONING: ${{ inputs.versioning }}
           CONTAINER: ${{ inputs.build-docker }}
         run: |
-          read -r -a tasks <<< "$TASKS"
+          tasks=()
           if [[ $VERSIONING == true ]]; then tasks+=(publishAllPublicationsToBundleRepository); fi
           if [[ $CONTAINER == true ]]; then tasks+=(stageRuntime); fi
-          mkdir -p build/pipeline
-          ./gradlew --no-daemon --console=plain "${tasks[@]}" 2>&1 | tee build/pipeline/gradle.log
+          if (( ${#tasks[@]} )); then
+            ./gradlew --no-daemon --console=plain --init-script scripts/plugins.init.gradle "${tasks[@]}" 2>&1 | tee -a build/pipeline/gradle.log
+          fi
           git diff --exit-code -- ':(glob)**/gradle.lockfile' ':(glob)**/kotlin-js-store/*'
       - name: Show Kotlin/JS lock drift on failure
         if: failure()

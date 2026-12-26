@@ -1,0 +1,8 @@
+// The multiplatform marker points to this same, verified implementation.
+beforeSettings { settings ->
+    settings.pluginManagement.resolutionStrategy.eachPlugin {
+        if (requested.id.id == 'org.jetbrains.kotlin.multiplatform' && requested.version) {
+            useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
+        }
+    }
+}
