@@ -33,6 +33,11 @@ kotlin {
 
     js {
         nodejs()
+        compilations.named("test") {
+            packageJson {
+                devDependencies["kotlin-web-helpers"] = "3.5.4"
+            }
+        }
     }
 
     sourceSets.commonTest.dependencies {
