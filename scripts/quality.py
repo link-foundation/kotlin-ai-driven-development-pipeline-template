@@ -29,6 +29,9 @@ def gradle(tasks):
                     print(line, end="", flush=True)
                     log.write(line)
             if not process.returncode:
+                if attempt and (output := os.getenv("GITHUB_OUTPUT")):
+                    with open(output, "a", encoding="utf-8") as stream:
+                        print("alternate_central=true", file=stream)
                 return
             log.flush()
             if attempt or not lookup_failure(path.read_text()) or any("publish" in t.lower() for t in tasks):

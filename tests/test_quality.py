@@ -31,6 +31,21 @@ class QualityTest(unittest.TestCase):
             if not prefix:
                 self.assertEqual(calls[1].replace(" --init-script scripts/central.init.gradle", ""), calls[0])
 
+    @patch.dict(os.environ, GITHUB_OUTPUT="outputs")
+    def test_successful_fallback_selects_same_endpoint_for_staging(self):
+        wrapper = Path("gradlew")
+        wrapper.write_text("""#!/bin/sh
+case "$*" in
+    *central.init.gradle*) exit 0 ;;
+esac
+echo "Plugin [id: 'kotlin'] was not found"
+echo "Plugin Repositories (could not resolve plugin artifact 'x')"
+exit 1
+""")
+        wrapper.chmod(0o755)
+        quality.gradle(["jsNodeTest"])
+        self.assertEqual(Path("outputs").read_text(), "alternate_central=true\n")
+
     def test_target_evidence(self):
         paths = quality.directories(["jvmTest", "jsNodeTest"], "")
         self.assertEqual(paths, quality.directories(["allTests"], "\n".join(map(str, paths))))

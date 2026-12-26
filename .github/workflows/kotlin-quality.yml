@@ -262,6 +262,7 @@ jobs:
           cache-provider: basic
           cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Run every enabled target test
+        id: targets
         working-directory: ${{ inputs.project-directory }}
         env:
           TASKS: ${{ inputs.test-tasks }}
@@ -281,13 +282,16 @@ jobs:
         working-directory: ${{ inputs.project-directory }}
         env:
           VERSIONING: ${{ inputs.versioning }}
+          ALTERNATE_CENTRAL: ${{ steps.targets.outputs.alternate_central }}
           CONTAINER: ${{ inputs.build-docker }}
         run: |
           tasks=()
           if [[ $VERSIONING == true ]]; then tasks+=(publishAllPublicationsToBundleRepository); fi
           if [[ $CONTAINER == true ]]; then tasks+=(stageRuntime); fi
           if (( ${#tasks[@]} )); then
-            ./gradlew --no-daemon --console=plain --init-script scripts/plugins.init.gradle "${tasks[@]}" 2>&1 | tee -a build/pipeline/gradle.log
+            init=(--init-script scripts/plugins.init.gradle)
+            if [[ $ALTERNATE_CENTRAL == true ]]; then init+=(--init-script scripts/central.init.gradle); fi
+            ./gradlew --no-daemon --console=plain "${init[@]}" "${tasks[@]}" 2>&1 | tee -a build/pipeline/gradle.log
           fi
           git diff --exit-code -- ':(glob)**/gradle.lockfile' ':(glob)**/kotlin-js-store/*'
       - name: Show Kotlin/JS lock drift on failure
