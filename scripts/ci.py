@@ -2,6 +2,7 @@
 """Shared local and GitHub Actions checks for a Gradle project."""
 
 import argparse
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -122,6 +123,47 @@ def check_metadata(project, base, production, gradle_versioning):
         raise ValueError(f"Production changes require a new release note under {changesets}/")
 
 
+def passed_before(previous, number, base):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    workflow = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0].removeprefix(repo + "/")
+    url = (f"repos/{repo}/actions/workflows/{workflow.split('/')[-1]}/runs"
+           f"?event=pull_request&head_sha={previous}&per_page=100")
+    data = subprocess.check_output(["gh", "api", url, "--paginate", "--slurp"])
+    for page in json.loads(data):
+        for run in page["workflow_runs"]:
+            if (run["path"] == workflow and run["head_sha"] == previous
+                    and any(pr["number"] == number and pr["base"]["sha"] == base
+                            for pr in run["pull_requests"])):
+                return run["status"] == "completed" and run["conclusion"] == "success"
+    return False
+
+
+def reuse_build(base):
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        if event["action"] != "synchronize":
+            return False
+        previous = event["before"]
+        head = event["pull_request"]["head"]["sha"]
+        if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (previous, head)):
+            return False
+        git("merge-base", "--is-ancestor", base, previous)
+        git("merge-base", "--is-ancestor", previous, head)
+        # HEAD is the tested merge, including any locally merged base update.
+        git("diff", "--quiet", head, "HEAD")
+        diff = git("diff", "--no-renames", "--name-status", "-z", previous, "HEAD").stdout
+        fields = diff.split(b"\0")[:-1]
+        if not fields or len(fields) % 2 or any(
+            status != b"A" or not name.startswith(b"dev/log/")
+            for status, name in zip(fields[::2], fields[1::2])
+        ):
+            return False
+        return passed_before(previous, event["number"], base)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError):
+        print("::notice::Previous build could not be verified. Using full PR comparison.")
+        return False
+
+
 def plan(args):
     project = project_path(args.project)
     event = os.environ["EVENT_NAME"]
@@ -142,6 +184,9 @@ def plan(args):
         flags = compare(project, diff_names(base), args.additional_paths)
     if event == "pull_request":
         check_metadata(project, base, flags["production"], args.versioning)
+        if reuse_build(base):
+            print("::notice::Only development logs added since successful checks.")
+            flags.update(kotlin=False, container=False, workflow=False)
     merged = base if event == "pull_request" else ""
     if not any(flags.values()):
         print("::notice::No changes in this Gradle project or its configured shared inputs.")

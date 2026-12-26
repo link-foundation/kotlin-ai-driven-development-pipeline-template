@@ -59,6 +59,46 @@ class GitPolicyTest(unittest.TestCase):
         ci.git("add", "-A")
         ci.git("commit", "-m", message)
 
+    @patch.dict(os.environ, GITHUB_REPOSITORY="a/b", GITHUB_WORKFLOW_REF="a/b/.github/workflows/ci.yml@ref")
+    @patch("subprocess.check_output")
+    def test_log_reuse(self, api):
+        Path("app.kt").write_text("feature")
+        self.commit("feature")
+        previous = ci.git("rev-parse", "HEAD").stdout.decode().strip()
+        Path("dev/log").mkdir(parents=True)
+        log = Path("dev/log/record\nwith spaces")
+        log.touch()
+        self.commit("log")
+        run = dict(head_sha=previous, path=".github/workflows/ci.yml", conclusion="success", status="completed",
+                   pull_requests=[dict(number=1, base=dict(sha=self.base))])
+
+        def reuse(before=previous, base=self.base, action="synchronize", **changes):
+            head = ci.git("rev-parse", "HEAD").stdout.decode().strip()
+            event = dict(before=before, action=action, number=1, pull_request=dict(head=dict(sha=head)))
+            api.return_value = json.dumps([dict(workflow_runs=[dict(run, **changes)])])
+            with patch.dict(os.environ, GITHUB_EVENT_PATH="event.json"):
+                Path("event.json").write_text(json.dumps(event))
+                return ci.reuse_build(base)
+
+        self.assertTrue(reuse())
+        self.assertFalse(reuse(action="opened"))
+        self.assertFalse(reuse(before="0" * 40))
+        self.assertFalse(reuse(base=ci.git("rev-parse", "HEAD").stdout.decode().strip()))
+        self.assertFalse(reuse(conclusion="failure"))
+        self.assertFalse(reuse(pull_requests=[]))
+        self.assertFalse(reuse(path="other"))
+        api.side_effect = subprocess.CalledProcessError(1, "gh")
+        self.assertFalse(reuse())
+        api.side_effect = None
+        log.write_text("updated")
+        self.commit("edit")
+        self.assertFalse(reuse(before=ci.git("rev-parse", "HEAD^").stdout.decode().strip(),
+                               head_sha=ci.git("rev-parse", "HEAD^").stdout.decode().strip()))
+        Path("app.kt").unlink()
+        self.commit("delete code")
+        self.assertFalse(reuse())
+
+
     def test_current_base_is_merged_and_compared_against_pull_request_only(self):
         ci.git("checkout", "-b", "feature")
         Path("new file.kt").touch()
