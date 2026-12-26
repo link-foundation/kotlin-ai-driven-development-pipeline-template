@@ -43,6 +43,9 @@ defaults:
     shell: bash
 
 env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
   PROJECT: ${{ inputs.project-directory }}
 
 jobs:
@@ -221,8 +224,11 @@ jobs:
   test:
     needs: [plan, fast, dependency-audit, workflow-lint, docs]
     if: >-
-      !cancelled() && needs.fast.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !cancelled() && needs.plan.result == 'success' && needs.fast.result == 'success' &&
+      needs.docs.result == (needs.plan.outputs.docs == 'true' && 'success' || 'skipped') &&
+      needs.workflow-lint.result == (needs.plan.outputs.workflow == 'true' && 'success' || 'skipped') &&
+      needs.dependency-audit.result == ((needs.plan.outputs.kotlin == 'true' ||
+      needs.plan.outputs.workflow == 'true' || inputs.force-checks) && 'success' || 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

@@ -1,0 +1,39 @@
+name: Recover unacquired runners
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- only the default branch script runs
+    workflows: [Kotlin pipeline, Scheduled maintenance]
+    types: [completed]
+
+permissions: {}
+
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
+jobs:
+  recover:
+    if: >-
+      github.event.workflow_run.run_attempt < 3 &&
+      contains(fromJSON('["failure","cancelled"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: recover-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # workflow_run's github.sha is on the default branch. Never use head_sha here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/recover.py
